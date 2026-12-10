@@ -14,7 +14,11 @@ async function validSignature(payload, header, secret) {
 }
 
 export async function onRequestPost({request, env}) {
-  if (!env.STRIPE_WEBHOOK_SECRET || !env.STRIPE_PAYMENT_LINK_ID || !env.ORDERS) return new Response('Setup pending', {status:503});
+  const missing = ['STRIPE_WEBHOOK_SECRET', 'STRIPE_PAYMENT_LINK_ID', 'ORDERS'].filter(name => !env[name]);
+  if (missing.length) {
+    console.error('Webhook setup pending. Missing: ' + missing.join(', '));
+    return new Response('Setup pending. Missing: ' + missing.join(', '), {status:503});
+  }
   const payload = await request.text();
   if (!await validSignature(payload, request.headers.get('Stripe-Signature'), env.STRIPE_WEBHOOK_SECRET)) return new Response('Invalid signature', {status:400});
   const event = JSON.parse(payload);
