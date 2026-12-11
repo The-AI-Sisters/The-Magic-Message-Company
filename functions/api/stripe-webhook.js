@@ -13,9 +13,13 @@ async function validSignature(payload, header, secret) {
   return false;
 }
 
-export async function onRequestPost({request, env}) {
-  const signingSecret = env.STRIPE_WEBHOOK_SECRET || env['STRIPE-WEBHOOK-SECRET'];
-  const missing = ['STRIPE_PAYMENT_LINK_ID', 'ORDERS'].filter(name => !env[name]);
+export function onRequestPost(context) { return handlePayment(context, false); }
+
+export async function handlePayment({request, env}, live) {
+  const bucket = live ? env.LIVE_ORDERS : env.ORDERS;
+  const link = live ? env.LIVE_STRIPE_PAYMENT_LINK_ID : env.STRIPE_PAYMENT_LINK_ID;
+  const signingSecret = live ? env.LIVE_STRIPE_WEBHOOK_SECRET : env.STRIPE_WEBHOOK_SECRET || env['STRIPE-WEBHOOK-SECRET'];
+  const missing = [...(!link ? ['payment link'] : []), ...(!bucket ? ['orders bucket'] : [])];
   if (!signingSecret) missing.push('STRIPE_WEBHOOK_SECRET');
   if (missing.length) {
     console.error('Webhook setup pending. Missing: ' + missing.join(', '));
@@ -25,23 +29,23 @@ export async function onRequestPost({request, env}) {
   if (!await validSignature(payload, request.headers.get('Stripe-Signature'), signingSecret)) return new Response('Invalid signature', {status:400});
   const event = JSON.parse(payload);
   const done = () => new Response(null, {status:204});
-  if (event.livemode !== false || !['checkout.session.completed','checkout.session.async_payment_succeeded'].includes(event.type)) return done();
+  if (event.livemode !== live || !['checkout.session.completed','checkout.session.async_payment_succeeded'].includes(event.type)) return done();
   const session = event.data.object;
-  if (session.payment_link !== env.STRIPE_PAYMENT_LINK_ID || session.payment_status !== 'paid' || session.currency !== 'gbp' || session.amount_total !== 500 || session.mode !== 'payment') return done();
+  if (session.payment_link !== link || session.payment_status !== 'paid' || session.currency !== 'gbp' || session.amount_total !== 500 || session.mode !== 'payment') return done();
   const reference = session.client_reference_id;
   if (!/^[a-f\d]{8}(-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(reference || '')) return done();
-  const saved = await env.ORDERS.get('requests/' + reference + '.json');
+  const saved = await bucket.get('requests/' + reference + '.json');
   if (!saved) return done();
   const order = await saved.json();
   if (order.reference !== reference || order.occasion !== 'santa') return done();
-  await env.ORDERS.put('sandbox-payments/' + reference + '.json', JSON.stringify({reference, sessionId:session.id, amount:500, currency:'gbp', paymentStatus:'paid', eventId:event.id}), {onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'application/json'}});
-  if (order.email?.toLowerCase() !== 'emma@ellacreative.co.uk') return done();
+  await bucket.put((live ? 'payments/' : 'sandbox-payments/') + reference + '.json', JSON.stringify({reference, sessionId:session.id, amount:500, currency:'gbp', paymentStatus:'paid', eventId:event.id}), {onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'application/json'}});
+  if (!live && order.email?.toLowerCase() !== 'emma@ellacreative.co.uk') return done();
   if (!env.ORDER_EMAIL_SECRET || !env.ORDER_EMAIL_URL) return new Response('Email setup pending', {status:503});
   const {buyer, recipient, email, pronunciation, message} = order;
   const response = await fetch(env.ORDER_EMAIL_URL, {
     method: 'POST',
     headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({secret: env.ORDER_EMAIL_SECRET, mode:'sandbox', order:{reference, buyer, recipient, email, pronunciation, message}})
+    body: JSON.stringify({secret: env.ORDER_EMAIL_SECRET, mode:live ? 'live' : 'sandbox', order:{reference, buyer, recipient, email, pronunciation, message}})
   });
   if (!response.ok || (await response.text()).trim() !== 'sent') {
     return new Response('Email delivery pending', {status:503});
