@@ -35,5 +35,16 @@ export async function onRequestPost({request, env}) {
   const order = await saved.json();
   if (order.reference !== reference || order.occasion !== 'santa') return done();
   await env.ORDERS.put('sandbox-payments/' + reference + '.json', JSON.stringify({reference, sessionId:session.id, amount:500, currency:'gbp', paymentStatus:'paid', eventId:event.id}), {onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'application/json'}});
+  if (order.email?.toLowerCase() !== 'emma@ellacreative.co.uk') return done();
+  if (!env.ORDER_EMAIL_SECRET || !env.ORDER_EMAIL_URL) return new Response('Email setup pending', {status:503});
+  const {buyer, recipient, email, pronunciation, message} = order;
+  const response = await fetch(env.ORDER_EMAIL_URL, {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({secret: env.ORDER_EMAIL_SECRET, mode:'sandbox', order:{reference, buyer, recipient, email, pronunciation, message}})
+  });
+  if (!response.ok || (await response.text()).trim() !== 'sent') {
+    return new Response('Email delivery pending', {status:503});
+  }
   return done();
 }
